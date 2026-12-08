@@ -1,0 +1,20 @@
+---
+# The existing Meraki organization. managed: false means Terraform looks it up by name and
+# never creates, renames or deletes it. The name comes from MERAKI_ORG_NAME so it is not
+# published in this repository.
+meraki:
+  domains:
+    - name: nac-workflow
+      administrator:
+        name: Network as Code
+      organizations:
+        - name: !env MERAKI_ORG_NAME
+          managed: false
+
+# Org-wide overrides of the module defaults (netascode/nac-meraki defaults/defaults.yaml).
+defaults:
+  meraki:
+    domains:
+      organizations:
+        networks:
+          time_zone: Europe/London

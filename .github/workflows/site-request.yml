@@ -1,0 +1,133 @@
+# Receives a site request (from the Meraki workflow "Network as Code for Meraki - Create Site
+# PR", or pasted by hand), writes data/sites/<site>.nac.yaml, validates it with nac-validate
+# and opens a pull request. Terraform plan then runs on the PR (terraform-plan.yml).
+name: Site request
+
+on:
+  repository_dispatch:
+    types: [nac-site-request]
+  workflow_dispatch:
+    inputs:
+      request:
+        description: 'Site request JSON: {"site","intent","yaml","requested_by","request_id"}'
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: site-request-${{ github.event.client_payload.site || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  intake:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # Request values reach the shell only through env and files, never ${{ }} in run:,
+      # so nothing in the request can inject commands.
+      - name: Save request
+        env:
+          EVENT: ${{ github.event_name }}
+          DISPATCHED: ${{ toJSON(github.event.client_payload) }}
+          MANUAL: ${{ inputs.request }}
+        run: |
+          if [ "$EVENT" = repository_dispatch ]; then printf '%s' "$DISPATCHED" > request.json
+          else printf '%s' "$MANUAL" > request.json; fi
+
+      - name: Check request scope
+        id: intake
+        run: python scripts/intake.py request.json
+
+      - name: nac-validate
+        id: validate
+        run: |
+          set +e
+          scripts/validate.sh 2>&1 | tee validation.txt
+          echo "exit=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Commit to branch
+        env:
+          BRANCH: ${{ steps.intake.outputs.branch }}
+          FILE: ${{ steps.intake.outputs.path }}
+          ACTION: ${{ steps.intake.outputs.action }}
+          NETWORK: ${{ steps.intake.outputs.network }}
+          REQUEST_ID: ${{ steps.intake.outputs.request_id }}
+        run: |
+          git config user.name "nac-site-request[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add "$FILE"
+          git commit -m "$ACTION site $NETWORK" -m "Site request $REQUEST_ID via Network as Code for Meraki."
+          git push origin "$BRANCH"
+
+      - name: Open pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.intake.outputs.branch }}
+          FILE: ${{ steps.intake.outputs.path }}
+          ACTION: ${{ steps.intake.outputs.action }}
+          NETWORK: ${{ steps.intake.outputs.network }}
+          REQUEST_ID: ${{ steps.intake.outputs.request_id }}
+          REQUESTED_BY: ${{ steps.intake.outputs.requested_by }}
+          INTENT: ${{ steps.intake.outputs.intent }}
+          VALID: ${{ steps.validate.outputs.exit == '0' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "## $ACTION site \`$NETWORK\`"
+            echo
+            echo "**Intent**"
+            echo
+            printf '%s\n' "$INTENT" | sed 's/^/> /'
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| File | \`$FILE\` |"
+            echo "| Requested by | $REQUESTED_BY |"
+            echo "| Request ID | \`$REQUEST_ID\` |"
+            echo "| Intake run | $RUN_URL |"
+            echo
+            if [ "$VALID" = true ]; then echo "### ✅ nac-validate passed"
+            else echo "### ❌ nac-validate failed — fix the site file on this branch before merging"; fi
+            echo
+            echo '```'
+            tail -c 20000 validation.txt
+            echo '```'
+            echo
+            echo "Terraform plan is posted below by the **Terraform plan** workflow. Merging applies it."
+          } > pr-body.md
+          url=$(gh pr create --base main --head "$BRANCH" --title "$ACTION site $NETWORK" --body-file pr-body.md)
+          if [ "$VALID" != true ]; then
+            gh label create needs-fix --color B60205 --description "nac-validate failed" --force
+            gh pr edit "$url" --add-label needs-fix
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Opened $url" >> "$GITHUB_STEP_SUMMARY"
+
+      # PRs opened with GITHUB_TOKEN do not trigger pull_request workflows, so start the
+      # plan explicitly (workflow_dispatch is allowed from GITHUB_TOKEN).
+      - name: Start Terraform plan
+        if: steps.validate.outputs.exit == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.intake.outputs.branch }}
+        run: gh workflow run terraform-plan.yml --ref "$BRANCH"
+
+      - name: Fail when validation failed
+        if: steps.validate.outputs.exit != '0'
+        run: |
+          echo "::error::nac-validate failed; PR ${{ steps.pr.outputs.url }} is labelled needs-fix"
+          exit 1

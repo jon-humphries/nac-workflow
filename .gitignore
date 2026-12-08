@@ -1,0 +1,11 @@
+.terraform/
+.terraform.lock.hcl.bak
+*.tfstate
+*.tfstate.*
+crash.log
+model.nac.yaml
+plan.tfplan
+plan.txt
+.nac/
+__pycache__/
+request.json

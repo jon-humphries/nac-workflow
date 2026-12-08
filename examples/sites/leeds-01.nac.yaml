@@ -1,0 +1,74 @@
+---
+# Example site file in the "standard branch" profile, in the shape an AI agent (or a person)
+# sends through the "Network as Code for Meraki - Create Site PR" workflow. The intake Action
+# writes it to data/sites/<site>.nac.yaml. It is kept under examples/ so merging does nothing.
+#
+# Every site file is a complete network in the official netascode Meraki data model, so it
+# is checked by the official schema as written. The standard-branch profile (VLANs 10/20/30,
+# corporate and guest SSIDs) is enforced by rules/202_standard_branch.py.
+#
+# Rules for site files (scripts/intake.py and rules/):
+#   - one network per file, named CITY-NN after the site
+#   - domain, administrator and organization exactly as below, so the file merges with
+#     data/org.nac.yaml
+#   - no secrets: the corporate PSK is always !env NAC_CORPORATE_PSK
+meraki:
+  domains:
+    - name: nac-workflow
+      administrator:
+        name: Network as Code
+      organizations:
+        - name: !env MERAKI_ORG_NAME
+          networks:
+            - name: LEEDS-01
+              product_types:
+                - appliance
+                - switch
+                - wireless
+              time_zone: Europe/London
+              notes: Standard retail branch, Leeds. Requested via Network as Code for Meraki.
+              tags:
+                - nac
+                - branch
+                - retail
+              appliance:
+                vlans:
+                  - vlan_id: 10
+                    name: Data
+                    subnet: 10.42.10.0/24
+                    appliance_ip: 10.42.10.1
+                    dhcp_handling: Run a DHCP server
+                    dhcp_lease_time: 1 day
+                  - vlan_id: 20
+                    name: Voice
+                    subnet: 10.42.20.0/24
+                    appliance_ip: 10.42.20.1
+                    dhcp_handling: Run a DHCP server
+                    dhcp_lease_time: 1 day
+                  - vlan_id: 30
+                    name: Guest
+                    subnet: 10.42.30.0/24
+                    appliance_ip: 10.42.30.1
+                    dhcp_handling: Run a DHCP server
+                    dhcp_lease_time: 4 hours
+              wireless:
+                ssids:
+                  - ssid_number: "0"
+                    name: LDS01-Corp
+                    enabled: true
+                    auth_mode: psk
+                    psk: !env NAC_CORPORATE_PSK
+                    encryption_mode: wpa
+                    wpa_encryption_mode: WPA2 only
+                    ip_assignment_mode: Bridge mode
+                    use_vlan_tagging: true
+                    default_vlan_id: 10
+                  - ssid_number: "1"
+                    name: LDS01-Guest
+                    enabled: true
+                    auth_mode: open
+                    splash_page: Click-through splash page
+                    ip_assignment_mode: Bridge mode
+                    use_vlan_tagging: true
+                    default_vlan_id: 30
+                    lan_isolation: true
