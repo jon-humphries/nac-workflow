@@ -1,0 +1,93 @@
+# Validates the data model and posts a Terraform plan on the pull request.
+name: Terraform plan
+
+on:
+  pull_request:
+    paths: ["data/**", "*.tf", "rules/**", "scripts/validate.sh"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: terraform-plan-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
+  TF_WORKSPACE: ${{ vars.TF_WORKSPACE }}
+  TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
+  MERAKI_API_KEY: ${{ secrets.MERAKI_API_KEY }}
+  MERAKI_ORG_NAME: ${{ secrets.MERAKI_ORG_NAME }}
+  NAC_CORPORATE_PSK: ${{ secrets.NAC_CORPORATE_PSK }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - name: nac-validate
+        run: scripts/validate.sh
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - run: terraform fmt -check -recursive
+      - run: terraform init -input=false
+      - run: terraform validate -no-color
+
+      - name: terraform plan
+        id: plan
+        run: |
+          set +e
+          terraform plan -input=false -no-color -lock-timeout=5m -out=plan.tfplan > plan.txt 2>&1
+          code=$?
+          cat plan.txt
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          grep -E '^(Plan:|No changes\.)' plan.txt | tail -1 > summary.txt || true
+          exit $code
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plan-${{ github.run_id }}
+          path: |
+            plan.txt
+            model.nac.yaml
+          if-no-files-found: ignore
+
+      - name: Comment plan on pull request
+        if: always() && steps.plan.outputs.exit != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          CODE: ${{ steps.plan.outputs.exit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          [ -n "$pr" ] || { echo "no open PR for $BRANCH"; exit 0; }
+          {
+            if [ "$CODE" = 0 ]; then echo "### Terraform plan: $(cat summary.txt 2>/dev/null)"
+            else echo "### ❌ Terraform plan failed"; fi
+            echo
+            echo "<details><summary>Plan output</summary>"
+            echo
+            echo '```'
+            # Keep the comment under GitHub's 65k limit; the full plan is in the run artifact.
+            tail -c 60000 plan.txt
+            echo '```'
+            echo "</details>"
+            echo
+            echo "Run: $RUN_URL (artifact includes model.nac.yaml, the merged data model)"
+          } > comment.md
+          gh pr comment "$pr" --body-file comment.md

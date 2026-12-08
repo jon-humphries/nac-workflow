@@ -1,0 +1,48 @@
+# Applies the data model to Meraki after a pull request is merged to main.
+name: Terraform apply
+
+on:
+  push:
+    branches: [main]
+    paths: ["data/**", "*.tf"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-apply
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
+  TF_WORKSPACE: ${{ vars.TF_WORKSPACE }}
+  TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
+  MERAKI_API_KEY: ${{ secrets.MERAKI_API_KEY }}
+  MERAKI_ORG_NAME: ${{ secrets.MERAKI_ORG_NAME }}
+  NAC_CORPORATE_PSK: ${{ secrets.NAC_CORPORATE_PSK }}
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    # Optional: add required reviewers to the "meraki" environment for a second approval.
+    environment: meraki
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - name: nac-validate
+        run: scripts/validate.sh
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - run: terraform init -input=false
+      - run: terraform apply -input=false -no-color -auto-approve -lock-timeout=5m
